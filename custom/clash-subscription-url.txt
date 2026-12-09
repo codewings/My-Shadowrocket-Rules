@@ -1,0 +1,5 @@
+# 把你的 Clash 机场订阅链接放在下面第一行（去掉 # 和示例），例如：
+# https://your-airport.example/api/v1/client/subscribe?token=xxxx
+# 留空则生成的 clash/Clash.yaml 保留上游占位符（不可用，需在客户端手动替换）。
+# 注意：链接中不要包含竖线字符 |
+https://example.com/replace-with-your-subscription-url

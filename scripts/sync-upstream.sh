@@ -10,11 +10,13 @@ cd "$(git rev-parse --show-toplevel)"
 UPSTREAM_REF="${1:-upstream/main}"
 
 # Paths that belong to this fork; never touched by the upstream sync.
+# clash/ is managed by scripts/sync-clash-upstream.sh, not by this script.
 is_protected() {
   case "$1" in
     .github|.github/*) return 0 ;;
     custom|custom/*)    return 0 ;;
     scripts|scripts/*)  return 0 ;;
+    clash|clash/*)      return 0 ;;
     README.md)          return 0 ;;
     *)                  return 1 ;;
   esac
