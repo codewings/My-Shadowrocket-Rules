@@ -103,7 +103,8 @@ MIT
 - `Shadowrocket.conf`：完整配置（含策略组），Shadowrocket 直接订阅
   `https://raw.githubusercontent.com/codewings/My-Shadowrocket-Rules/refs/heads/main/Shadowrocket.conf`
 - `Rules-flat.list`：无策略组的扁平规则文件，所有策略只保留 `PROXY` / `REJECT` / `DIRECT`，
-  自定义规则在最顶部。适合需要简单三策略分流的场景
+  自定义规则在最顶部；**所有 `RULE-SET` / `DOMAIN-SET` 引用均已原地展开**，文件自包含
+  （约数十万行、数 MB），每个展开块前有来源注释
   `https://raw.githubusercontent.com/codewings/My-Shadowrocket-Rules/refs/heads/main/Rules-flat.list`
 
 ## 如何添加自定义规则
@@ -133,7 +134,7 @@ DOMAIN-KEYWORD,github,🚀 节点选择
 |------|------|
 | **强制镜像同步而非 `git merge`** | 生成文件被提交为「上游内容 + 叠加层」，与上游存在双向差异；用 merge 会在上游改动与叠加内容重叠时（典型如在文件末尾追加规则）反复产生冲突。改为每次从上游强制 checkout 再重新叠加，生成文件永远是确定性产物，**零冲突** |
 | **上游 URL 重写为 Fork 地址** | 不重写的话客户端实际加载的仍是上游的规则文件，`custom/` 中的条目永远不会生效。`RULE-SET`/`update-url` 引用的本上游 `.list` 改写到本仓库根目录；第三方（blackmatrix7）URL 保持原样 |
-| **扁平规则文件按映射表生成** | `Rules-flat.list` 从上游 `[Rule]` 分流决策整段转换：国内/私有/苹果/银行类策略组 → `DIRECT`，DNS/WebRTC 防泄露 → `REJECT`，其余（含 `FINAL`）→ `PROXY`，未知策略默认 `PROXY`；`AND` 逻辑规则取最后一个逗号后的策略，`FINAL` 两字段结构单独处理。文件每次同步全量重建（天然幂等），并列入同步保护路径防止被当作"上游没有的文件"删除 |
+| **扁平规则文件按映射表生成 + 引用全展开** | `Rules-flat.list` 从上游 `[Rule]` 分流决策整段转换：国内/私有/苹果/银行类策略组 → `DIRECT`，DNS/WebRTC 防泄露 → `REJECT`，其余（含 `FINAL`）→ `PROXY`，未知策略默认 `PROXY`；`AND` 逻辑规则取最后一个逗号后的策略，`FINAL` 两字段结构单独处理。每条 `RULE-SET`/`DOMAIN-SET` 在原位置展开（保持优先级语义）：本仓库 `.list` 直接读本地文件，第三方（blackmatrix7）下载后展开（每次运行内缓存），策略插入到值后、`no-resolve` 等选项前；纯域名集展开为 `DOMAIN-SUFFIX`。**下载失败时保留原引用行并告警**——宁可退化为引用也不产出损坏文件。文件每次同步全量重建（天然幂等），并列入同步保护路径防止被当作"上游没有的文件"删除 |
 | **标记块 + 幂等脚本** | 叠加内容用 `BEGIN/END custom rules` 注释标记包裹；`scripts/apply-custom-rules.sh` 每次先剥离旧标记块再重新插入（含标记块前后空行），重复执行结果完全一致，不会累积重复规则 |
 | **受保护路径** | `custom/`、`scripts/`、`.github/`、`README.md` 永不被上游覆盖；上游删除的文件会被同步删除，但由 `custom/*.list` 生成的根目录文件除外 |
 | **规则插入在规则段最顶部** | 顶部位置提供无条件最高优先级，实现真正的"覆盖"语义；实现上也最简单——不依赖对上游规则结构的任何假设 |

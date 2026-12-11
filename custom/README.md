@@ -24,6 +24,8 @@ DOMAIN-KEYWORD,github,🚀 节点选择
 
 生成 `Rules-flat.list` 时，规则中的策略组名会按映射表压缩为三策略：
 国内/私有/苹果/银行类 → `DIRECT`，防泄露类 → `REJECT`，其余 → `PROXY`。
+文件中所有 `RULE-SET` / `DOMAIN-SET` 引用都会被原地展开（本仓库的读本地文件，
+第三方的联网下载），因此是自包含的；`custom/*.list` 追加的条目会一并展开进去。
 
 ## 注意事项
 

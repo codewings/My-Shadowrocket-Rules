@@ -12,7 +12,9 @@
 #   Rules-flat.list is regenerated from the upstream [Rule] decisions with the
 #   custom rules on top. All group policies are reduced to PROXY / REJECT /
 #   DIRECT: domestic/private/apple/bank groups -> DIRECT, leak-protection
-#   groups -> REJECT, everything else (incl. FINAL) -> PROXY.
+#   groups -> REJECT, everything else (incl. FINAL) -> PROXY. Every RULE-SET /
+#   DOMAIN-SET reference is expanded in place, making the file self-contained
+#   (needs network for third-party sources; failed fetches keep the reference).
 #
 # The script is idempotent: running it twice will not duplicate rules.
 set -euo pipefail
@@ -110,6 +112,14 @@ if [ -f "$CONF" ]; then
 fi
 
 # --- 3) Flat rules file (no groups: PROXY / REJECT / DIRECT only) ------------
+# Generated from the upstream [Rule] decisions with the custom rules on top.
+# Every RULE-SET / DOMAIN-SET reference is expanded in place, so the file is
+# fully self-contained. Fork URLs resolve to local repo files; third-party
+# URLs (blackmatrix7) are downloaded (cached per run). If a download fails,
+# the reference line is kept unchanged with a warning — never a broken file.
+FETCH_CACHE="$(mktemp -d)"
+trap 'rm -rf "$FETCH_CACHE"' EXIT
+
 map_policy() { # reduce an upstream policy to PROXY / REJECT / DIRECT
   case "$1" in
     DIRECT|REJECT|PROXY) printf '%s' "$1" ;;
@@ -117,6 +127,53 @@ map_policy() { # reduce an upstream policy to PROXY / REJECT / DIRECT
     "🧱 DNS 防泄露"|"🛡️ WebRTC 防泄露") printf 'REJECT' ;;
     *) printf 'PROXY' ;; # every regional/selection/service group routes via proxy
   esac
+}
+
+fetch_source() { # $1=url -> echo usable local path; fail if unavailable
+  local f key
+  case "$1" in
+    "https://raw.githubusercontent.com/${FORK_REPO}/"*)
+      f="${1##*/}" # fork rule-set URLs always reference repo-root files
+      if [ -f "$f" ]; then
+        printf '%s' "$f"
+        return 0
+      fi
+      return 1
+      ;;
+  esac
+  key="$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+  f="$FETCH_CACHE/$key"
+  if [ ! -f "$f" ]; then
+    if ! curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 20 --max-time 300 "$1" -o "$f.part"; then
+      rm -f "$f.part"
+      echo "  flat: WARNING: could not fetch $1" >&2
+      return 1
+    fi
+    mv "$f.part" "$f"
+  fi
+  printf '%s' "$f"
+}
+
+expand_ruleset() { # $1=local source file  $2=policy  $3=kind(ruleset|domainset)
+  echo "# ---- expanded from ${3} source, policy ${2} ----"
+  if [ "$3" = "domainset" ]; then
+    # bare domains one per line -> DOMAIN-SUFFIX entries
+    sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' \
+      -e 's/^+\.//' -e 's/^\*\.//' "$1" \
+      | awk -v p="$2" '{ printf "DOMAIN-SUFFIX,%s,%s\n", $0, p }'
+  else
+    # TYPE,value[,options...] -> insert the policy right after the value
+    awk -v p="$2" '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      {
+        n = split($0, f, ",")
+        if (n < 2) { print; next }
+        out = f[1] "," f[2] "," p
+        for (i = 3; i <= n; i++) out = out "," f[i]
+        print out
+      }
+    ' "$1"
+  fi
 }
 
 emit_rule() { # print one rule line with its policy mapped (comments pass through)
@@ -128,31 +185,47 @@ emit_rule() { # print one rule line with its policy mapped (comments pass throug
     # logic rules keep everything before the LAST comma as the condition
     local pol="${line##*,}"
     printf '%s,%s\n' "${line%,*}" "$(map_policy "$pol")"
-  else
-    local oldIFS="$IFS"
-    IFS=','
-    # shellcheck disable=SC2206
-    local parts=($line)
-    IFS="$oldIFS"
-    if [ "${#parts[@]}" -eq 2 ] && [ "${parts[0]}" = "FINAL" ]; then
-      parts[1]="$(map_policy "${parts[1]}")"
-    elif [ "${#parts[@]}" -lt 3 ] || [ -z "${parts[2]}" ]; then
-      printf '%s\n' "$line" # malformed / policy-less line: keep untouched
-      return
-    else
-      parts[2]="$(map_policy "${parts[2]}")"
-    fi
-    local joined
-    joined="$(IFS=,; printf '%s' "${parts[*]}")"
-    printf '%s\n' "$joined"
+    return
   fi
+  local oldIFS="$IFS"
+  IFS=','
+  # shellcheck disable=SC2206
+  local parts=($line)
+  IFS="$oldIFS"
+  if [ "${#parts[@]}" -eq 2 ] && [ "${parts[0]}" = "FINAL" ]; then
+    printf 'FINAL,%s\n' "$(map_policy "${parts[1]}")"
+    return
+  fi
+  if [ "${#parts[@]}" -lt 3 ] || [ -z "${parts[2]}" ]; then
+    printf '%s\n' "$line" # malformed / policy-less line: keep untouched
+    return
+  fi
+  parts[2]="$(map_policy "${parts[2]}")"
+  case "${parts[0]}" in
+    RULE-SET|DOMAIN-SET)
+      local kind="ruleset" src
+      if [ "${parts[0]}" = "DOMAIN-SET" ]; then kind="domainset"; fi
+      if src="$(fetch_source "${parts[1]}")"; then
+        expand_ruleset "$src" "${parts[2]}" "$kind"
+      else
+        echo "# WARNING: could not expand ${parts[1]}; kept as reference"
+        printf '%s,%s,%s\n' "${parts[0]}" "${parts[1]}" "${parts[2]}"
+      fi
+      ;;
+    *)
+      local joined
+      joined="$(IFS=,; printf '%s' "${parts[*]}")"
+      printf '%s\n' "$joined"
+      ;;
+  esac
 }
 
 if [ -f "$CONF" ]; then
   {
     echo "# Flat rules — generated by scripts/apply-custom-rules.sh, do not edit."
     echo "# Upstream [Rule] decisions + custom rules, group policies reduced to"
-    echo "# PROXY / REJECT / DIRECT (see scripts/apply-custom-rules.sh map_policy)."
+    echo "# PROXY / REJECT / DIRECT; all rule-set references fully expanded"
+    echo "# (self-contained). Sources are noted in comments per block."
     echo ""
     if [ -f "$RULES_OVERLAY" ] && has_content "$RULES_OVERLAY"; then
       echo "$BEGIN_MARKER"
