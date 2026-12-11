@@ -35,17 +35,8 @@ jobs:
           git fetch upstream main
           echo "UPSTREAM_SHA=$(git rev-parse upstream/main)" >> "$GITHUB_ENV"
 
-      - name: Fetch Clash upstream
-        run: |
-          git remote add clash-upstream https://github.com/LingJingMaster/Clash-Rules.git
-          git fetch clash-upstream main
-          echo "CLASH_UPSTREAM_SHA=$(git rev-parse clash-upstream/main)" >> "$GITHUB_ENV"
-
       - name: Sync files from upstream
         run: bash scripts/sync-upstream.sh upstream/main
-
-      - name: Sync files from Clash upstream
-        run: bash scripts/sync-clash-upstream.sh clash-upstream/main
 
       - name: Apply custom rules
         run: bash scripts/apply-custom-rules.sh
@@ -58,6 +49,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "Already in sync with upstream ${UPSTREAM_SHA:0:7}; nothing to commit."
           else
-            git commit -m "chore(sync): Shadowrocket-Rules@${UPSTREAM_SHA:0:7} + Clash-Rules@${CLASH_UPSTREAM_SHA:0:7} + apply custom rules"
+            git commit -m "chore(sync): upstream LingJingMaster/Shadowrocket-Rules@${UPSTREAM_SHA:0:7} + apply custom rules"
             git push
           fi

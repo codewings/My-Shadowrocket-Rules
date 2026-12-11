@@ -8,28 +8,21 @@
 #                                        of Shadowrocket.conf (highest priority)
 #   URL rewrite                       -> rule-set / update URLs point at this fork
 #
-# Clash (Mihomo) side (if the clash/ mirror exists):
-#   custom/Shadowrocket.conf.rules    -> portable rules are inserted at the TOP
-#                                        of clash/Clash.yaml's rules: section;
-#                                        unsupported rule types and unknown
-#                                        policies are skipped with a warning
-#   custom/clash-subscription-url.txt -> first non-comment line replaces the
-#                                        proxy-provider placeholder URL
-#   URL rewrite                       -> LingJingMaster rule-provider URLs point
-#                                        at this fork (root .list files and the
-#                                        clash/ mirror)
+# Flat rules file:
+#   Rules-flat.list is regenerated from the upstream [Rule] decisions with the
+#   custom rules on top. All group policies are reduced to PROXY / REJECT /
+#   DIRECT: domestic/private/apple/bank groups -> DIRECT, leak-protection
+#   groups -> REJECT, everything else (incl. FINAL) -> PROXY.
 #
 # The script is idempotent: running it twice will not duplicate rules.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 UPSTREAM_REPO="LingJingMaster/Shadowrocket-Rules"
-CLASH_UPSTREAM_REPO="LingJingMaster/Clash-Rules"
 FORK_REPO="codewings/My-Shadowrocket-Rules"
 
 CONF="Shadowrocket.conf"
-CLASH_CONF="clash/Clash.yaml"
-CLASH_SUB_FILE="custom/clash-subscription-url.txt"
+FLAT_OUT="Rules-flat.list"
 RULES_OVERLAY="custom/Shadowrocket.conf.rules"
 BEGIN_MARKER="# ===== BEGIN custom rules (managed by scripts/apply-custom-rules.sh, do not edit) ====="
 END_MARKER="# ===== END custom rules ====="
@@ -116,83 +109,72 @@ if [ -f "$CONF" ]; then
     "$CONF" && rm -f "$CONF.bak"
 fi
 
-# --- 3) Clash (Mihomo) overlay ----------------------------------------------
-is_clash_policy() { # valid built-in or a proxy-group defined in the clash config
+# --- 3) Flat rules file (no groups: PROXY / REJECT / DIRECT only) ------------
+map_policy() { # reduce an upstream policy to PROXY / REJECT / DIRECT
   case "$1" in
-    DIRECT|REJECT|REJECT-DROP|PASS) return 0 ;;
+    DIRECT|REJECT|PROXY) printf '%s' "$1" ;;
+    "🔒 国内服务"|"🏠 私有网络"|"🍏 苹果服务"|"🏦 汇丰香港"|"🏦 香港银行") printf 'DIRECT' ;;
+    "🧱 DNS 防泄露"|"🛡️ WebRTC 防泄露") printf 'REJECT' ;;
+    *) printf 'PROXY' ;; # every regional/selection/service group routes via proxy
   esac
-  if sed -n '/^proxy-groups:/,/^[a-z][a-z-]*:$/p' "$CLASH_CONF" | grep -qF "'$1'"; then
-    return 0
-  fi
-  return 1
 }
 
-if [ -f "$CLASH_CONF" ]; then
-  strip_block "$CLASH_CONF" "$CLASH_BEGIN" "$CLASH_END"
-
-  if [ -f "$RULES_OVERLAY" ] && has_content "$RULES_OVERLAY"; then
-    portable_file="$(mktemp)"
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in
-        ''|'#'*) continue ;;
-      esac
-      rtype="${line%%,*}"
-      case "$rtype" in
-        DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|IP-CIDR|IP-CIDR6|GEOIP|IP-ASN) ;;
-        *)
-          echo "  clash: skip unsupported rule type: $line" >&2
-          continue
-          ;;
-      esac
-      policy="$(printf '%s' "$line" | cut -d, -f3)"
-      if ! is_clash_policy "$policy"; then
-        echo "  clash: skip unknown policy '$policy': $line" >&2
-        continue
-      fi
-      printf '  - %s\n' "$line" >> "$portable_file"
-    done < "$RULES_OVERLAY"
-
-    if [ -s "$portable_file" ]; then
-      awk -v begin="$CLASH_BEGIN" -v end="$CLASH_END" -v overlay="$portable_file" '
-        BEGIN {
-          while ((getline line < overlay) > 0)
-            block = block line "\n"
-        }
-        /^rules:[[:space:]]*$/ && !done {
-          print
-          print begin
-          printf "%s", block
-          print end
-          done = 1
-          next
-        }
-        { print }
-      ' "$CLASH_CONF" > "$CLASH_CONF.tmp" && mv "$CLASH_CONF.tmp" "$CLASH_CONF"
-      if ! grep -qF "$CLASH_BEGIN" "$CLASH_CONF"; then
-        echo "WARNING: no rules: section found in $CLASH_CONF; custom rules were NOT inserted." >&2
-      fi
+emit_rule() { # print one rule line with its policy mapped (comments pass through)
+  local line="$1"
+  case "$line" in
+    ''|'#'*) printf '%s\n' "$line"; return ;;
+  esac
+  if [ "${line#AND,}" != "$line" ]; then
+    # logic rules keep everything before the LAST comma as the condition
+    local pol="${line##*,}"
+    printf '%s,%s\n' "${line%,*}" "$(map_policy "$pol")"
+  else
+    local oldIFS="$IFS"
+    IFS=','
+    # shellcheck disable=SC2206
+    local parts=($line)
+    IFS="$oldIFS"
+    if [ "${#parts[@]}" -eq 2 ] && [ "${parts[0]}" = "FINAL" ]; then
+      parts[1]="$(map_policy "${parts[1]}")"
+    elif [ "${#parts[@]}" -lt 3 ] || [ -z "${parts[2]}" ]; then
+      printf '%s\n' "$line" # malformed / policy-less line: keep untouched
+      return
+    else
+      parts[2]="$(map_policy "${parts[2]}")"
     fi
-    rm -f "$portable_file"
+    local joined
+    joined="$(IFS=,; printf '%s' "${parts[*]}")"
+    printf '%s\n' "$joined"
   fi
+}
 
-  # Personal proxy subscription replaces the upstream placeholder
-  if [ -f "$CLASH_SUB_FILE" ]; then
-    sub_url="$(grep -vE '^[[:space:]]*(#|$)' "$CLASH_SUB_FILE" | head -n 1)"
-    if [ -n "$sub_url" ]; then
-      sed -i.bak \
-        "s|https://example\.com/replace-with-your-subscription-url|${sub_url}|g" \
-        "$CLASH_CONF" && rm -f "$CLASH_CONF.bak"
+if [ -f "$CONF" ]; then
+  {
+    echo "# Flat rules — generated by scripts/apply-custom-rules.sh, do not edit."
+    echo "# Upstream [Rule] decisions + custom rules, group policies reduced to"
+    echo "# PROXY / REJECT / DIRECT (see scripts/apply-custom-rules.sh map_policy)."
+    echo ""
+    if [ -f "$RULES_OVERLAY" ] && has_content "$RULES_OVERLAY"; then
+      echo "$BEGIN_MARKER"
+      while IFS= read -r line || [ -n "$line" ]; do
+        emit_rule "$line"
+      done < "$RULES_OVERLAY"
+      echo "$END_MARKER"
+      echo ""
     fi
-  fi
-
-  # Point rule-provider URLs at this fork:
-  #   .list files (from the Shadowrocket upstream) -> repo root of this fork
-  #   rules/*.yaml (from the Clash upstream)        -> the clash/ mirror
-  sed -i.bak \
-    -e "s|https://raw\.githubusercontent\.com/${UPSTREAM_REPO}/|https://raw.githubusercontent.com/${FORK_REPO}/|g" \
-    -e "s|https://raw\.githubusercontent\.com/${CLASH_UPSTREAM_REPO}/refs/heads/main/|https://raw.githubusercontent.com/${FORK_REPO}/refs/heads/main/clash/|g" \
-    -e "s|https://raw\.githubusercontent\.com/${CLASH_UPSTREAM_REPO}/main/|https://raw.githubusercontent.com/${FORK_REPO}/main/clash/|g" \
-    "$CLASH_CONF" && rm -f "$CLASH_CONF.bak"
+    # upstream [Rule] section (custom marker block already excluded)
+    awk -v begin="$BEGIN_MARKER" -v end="$END_MARKER" '
+      /^\[Rule\]/ { in_rule = 1; next }
+      /^\[/        { in_rule = 0; next }
+      in_rule {
+        if ($0 == begin) { skip = 1; next }
+        if ($0 == end)   { skip = 0; next }
+        if (!skip) print
+      }
+    ' "$CONF" | while IFS= read -r line || [ -n "$line" ]; do
+      emit_rule "$line"
+    done
+  } > "$FLAT_OUT"
 fi
 
 echo "Custom rules applied."
