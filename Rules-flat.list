@@ -2351,6 +2351,8 @@ DOMAIN-SUFFIX,schwab.com,PROXY
 DOMAIN-SUFFIX,schwab.com.cn,PROXY
 DOMAIN-SUFFIX,schwab.com.hk,PROXY
 DOMAIN-SUFFIX,schwab.co.uk,PROXY
+DOMAIN-SUFFIX,thinkorswim.com,PROXY
+DOMAIN-SUFFIX,tdameritrade.com,PROXY
 
 # ---- expanded from ruleset source, policy PROXY ----
 DOMAIN-SUFFIX,push.apple.com,PROXY
